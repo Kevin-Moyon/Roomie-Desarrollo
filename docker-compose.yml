@@ -1,0 +1,25 @@
+services:
+  backend:
+    build: ./roomie-back
+    container_name: roomsync-api
+    ports:
+      - '3001:3001'
+    volumes:
+      - roomsync-data:/app/data
+      - roomsync-uploads:/app/uploads
+    restart: unless-stopped
+
+  frontend:
+    build: ./roomie-front
+    container_name: roomsync-web
+    ports:
+      - '5173:5173'
+    environment:
+      - API_URL=http://backend:3001
+    depends_on:
+      - backend
+    restart: unless-stopped
+
+volumes:
+  roomsync-data:
+  roomsync-uploads:
