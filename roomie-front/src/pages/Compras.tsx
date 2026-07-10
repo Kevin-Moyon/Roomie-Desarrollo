@@ -2,41 +2,53 @@ import { useEffect, useState } from 'react'
 import { ShoppingCart, Sparkles, ArrowRight, Check } from 'lucide-react'
 import Layout from '../components/Layout'
 import Avatar from '../components/Avatar'
-import { api, type InventoryItem } from '../lib/api'
+import { api } from '../lib/api'
 
-const assignments = [
-  { product: 'Papel Higiénico', assignee: 'Jefferson', reason: 'Balance de deudas (debe $23.10)', due: 'Hoy' },
-  { product: 'Leche Entera', assignee: 'Sarith', reason: 'Turno rotativo semanal', due: 'En 3 días' },
-  { product: 'Café en Grano', assignee: 'Kevin', reason: 'Historial de compras', due: 'Hoy' },
-]
+export interface ShoppingItem {
+  id: number
+  product: string
+  assignee: string
+  reason: string
+  due: string
+  status: string
+}
 
 type ConfirmState = 'idle' | 'processing' | 'done'
 
 export default function Compras() {
-  const [inventory, setInventory] = useState<InventoryItem[]>([])
-  const [confirmState, setConfirmState] = useState<Record<string, ConfirmState>>({})
+  const [shoppingList, setShoppingList] = useState<ShoppingItem[]>([])
+  const [confirmState, setConfirmState] = useState<Record<number, ConfirmState>>({})
+
+  const loadData = async () => {
+    try {
+      const list = await api.get<ShoppingItem[]>('/shopping_list')
+      // Mostrar primero los pendientes
+      setShoppingList([...list].sort((a, b) => {
+        if (a.status === b.status) return b.id - a.id
+        return a.status === 'done' ? 1 : -1
+      }))
+    } catch {
+      // Fallback si la API no está disponible
+    }
+  }
 
   useEffect(() => {
-    api.get<InventoryItem[]>('/inventory').then(setInventory).catch(() => {})
+    loadData()
   }, [])
 
-  const confirm = async (a: (typeof assignments)[number]) => {
-    if (confirmState[a.product] && confirmState[a.product] !== 'idle') return
-    setConfirmState((prev) => ({ ...prev, [a.product]: 'processing' }))
+  const confirm = async (item: ShoppingItem) => {
+    if (item.status === 'done' || (confirmState[item.id] && confirmState[item.id] !== 'idle')) return
+    setConfirmState((prev) => ({ ...prev, [item.id]: 'processing' }))
     try {
-      const item = inventory.find((i) => i.name === a.product)
-      if (item) {
-        // Valida la compra: reabastece el producto y registra la notificación
-        await api.put(`/inventory/confirm/${item.id}`, { assignee: a.assignee })
-      } else {
-        await api.post('/notifications', {
-          type: 'compra',
-          message: `Compra confirmada: ${a.product} (${a.assignee})`,
-        })
-      }
-      setConfirmState((prev) => ({ ...prev, [a.product]: 'done' }))
+      // RS-06: Persistir el cambio de estado de compra en la base de datos de manera permanente
+      await api.put(`/shopping_list/confirm/${item.id}`, { assignee: item.assignee })
+      
+      setShoppingList((prev) =>
+        prev.map((x) => (x.id === item.id ? { ...x, status: 'done' } : x))
+      )
+      setConfirmState((prev) => ({ ...prev, [item.id]: 'done' }))
     } catch {
-      setConfirmState((prev) => ({ ...prev, [a.product]: 'idle' }))
+      setConfirmState((prev) => ({ ...prev, [item.id]: 'idle' }))
     }
   }
 
@@ -53,11 +65,17 @@ export default function Compras() {
       </div>
 
       <div className="mt-6 space-y-3">
-        {assignments.map((a) => {
-          const state = confirmState[a.product] ?? 'idle'
+        {shoppingList.length === 0 && (
+          <div className="text-center py-8 text-xs text-slate-400 bg-white rounded-2xl shadow-sm border border-slate-100">
+            No hay compras asignadas en este momento.
+          </div>
+        )}
+        {shoppingList.map((a) => {
+          const isConfirmed = a.status === 'done'
+          const state = confirmState[a.id] ?? (isConfirmed ? 'done' : 'idle')
           return (
             <div
-              key={a.product}
+              key={a.id}
               className="flex flex-wrap items-center justify-between gap-4 rounded-2xl bg-white p-5 shadow-sm shadow-slate-200/60"
             >
               <div className="flex items-center gap-4">

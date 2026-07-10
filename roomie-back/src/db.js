@@ -25,7 +25,9 @@ db.exec(`
     name TEXT NOT NULL,
     invite_code TEXT NOT NULL,
     budget_limit REAL NOT NULL DEFAULT 2500,
-    currency TEXT NOT NULL DEFAULT 'USD'
+    currency TEXT NOT NULL DEFAULT 'USD',
+    push_notifications INTEGER NOT NULL DEFAULT 1,
+    whatsapp_notifications INTEGER NOT NULL DEFAULT 1
   );
 
   CREATE TABLE IF NOT EXISTS expenses (
@@ -71,31 +73,79 @@ db.exec(`
     size_bytes INTEGER NOT NULL,
     uploaded_at TEXT NOT NULL DEFAULT (datetime('now'))
   );
+
+  CREATE TABLE IF NOT EXISTS shopping_list (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    product TEXT NOT NULL,
+    assignee TEXT NOT NULL,
+    reason TEXT,
+    due TEXT NOT NULL DEFAULT 'Hoy',
+    status TEXT NOT NULL DEFAULT 'Pendiente'
+  );
+
+  CREATE TABLE IF NOT EXISTS role_requests (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    requested_role TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'Pendiente',
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
 `);
 
+// Safe migrations for existing databases
+try {
+  db.exec("ALTER TABLE households ADD COLUMN push_notifications INTEGER NOT NULL DEFAULT 1;");
+} catch (e) {
+  // column already exists
+}
+try {
+  db.exec("ALTER TABLE households ADD COLUMN whatsapp_notifications INTEGER NOT NULL DEFAULT 1;");
+} catch (e) {
+  // column already exists
+}
+try {
+  db.exec("ALTER TABLE households ADD COLUMN wa_token TEXT;");
+} catch (e) {}
+try {
+  db.exec("ALTER TABLE households ADD COLUMN wa_phone_id TEXT;");
+} catch (e) {}
+try {
+  db.exec("ALTER TABLE households ADD COLUMN wa_recipient TEXT;");
+} catch (e) {}
+
+// Wipe old database seeded state to start fresh with role rules (first registration is ADMIN)
+try {
+  const estebanUser = db.prepare("SELECT * FROM users WHERE name = 'Esteban'").get();
+  if (estebanUser) {
+    db.exec(`
+      DELETE FROM users;
+      DELETE FROM expenses;
+      DELETE FROM document_files;
+      DELETE FROM shopping_list;
+      DELETE FROM notifications;
+      DELETE FROM role_requests;
+    `);
+    
+    // Clear uploads files
+    const uploadsPath = path.join(__dirname, '..', 'uploads');
+    if (fs.existsSync(uploadsPath)) {
+      const files = fs.readdirSync(uploadsPath);
+      for (const file of files) {
+        fs.unlinkSync(path.join(uploadsPath, file));
+      }
+    }
+  }
+} catch (e) {
+  // ignore if tables not created yet
+}
+
 // Seed only once, so the app shows data on first boot
-const userCount = db.prepare('SELECT COUNT(*) AS n FROM users').get().n;
-if (userCount === 0) {
+const householdCount = db.prepare('SELECT COUNT(*) AS n FROM households').get().n;
+if (householdCount === 0) {
   const seed = db.transaction(() => {
     db.prepare(`INSERT INTO households (name, invite_code, budget_limit, currency)
                 VALUES ('Residencia Santa Clara', 'RSC-2026', 2500, 'USD')`).run();
-
-    const insertUser = db.prepare(
-      'INSERT INTO users (name, email, role, status, balance) VALUES (?, ?, ?, ?, ?)'
-    );
-    // balance > 0: el roomie te debe; balance < 0: tú le debes al roomie
-    insertUser.run('Esteban', 'esteban@roomsync.com', 'ADMIN', 'Pagado', 0);
-    insertUser.run('Kevin', 'kevin@roomsync.com', 'MIEMBRO', 'Pagado', 0);
-    insertUser.run('Sarith', 'sarith@roomsync.com', 'MIEMBRO', 'Pendiente', -5.0);
-    insertUser.run('Jefferson', 'jefferson@roomsync.com', 'MIEMBRO', 'Atrasado', 12.5);
-
-    const insertExpense = db.prepare(
-      'INSERT INTO expenses (detail, category, paid_by, amount, status, date) VALUES (?, ?, ?, ?, ?, ?)'
-    );
-    insertExpense.run('Gastos varios de convivencia', 'Servicios', 'Kevin', 295.5, 'Pagado', '2026-07-01');
-    insertExpense.run('Supermercado Coral', 'Alimentación', 'Jefferson', 45.0, 'Pagado', '2026-07-08');
-    insertExpense.run('Plan Internet Netlife', 'Internet', 'Sarith', 35.0, 'Pendiente', '2026-07-07');
-    insertExpense.run('Arriendo Julio', 'Arriendo', 'Tú', 600.0, 'Pagado', '2026-06-28');
 
     const insertItem = db.prepare(
       'INSERT INTO inventory (name, quantity, consumption, next_purchase, stock_pct, status) VALUES (?, ?, ?, ?, ?, ?)'
@@ -111,15 +161,24 @@ if (userCount === 0) {
     const insertDoc = db.prepare(
       'INSERT INTO documents (name, category, files, size) VALUES (?, ?, ?, ?)'
     );
-    insertDoc.run('Recibos', 'recibos', 24, '12MB');
-    insertDoc.run('Contratos', 'contratos', 5, '45MB');
-    insertDoc.run('Servicios', 'servicios', 18, '8MB');
-
-    const insertNotif = db.prepare('INSERT INTO notifications (type, message) VALUES (?, ?)');
-    insertNotif.run('gasto', 'Kevin compró víveres por $45.00');
-    insertNotif.run('tarea', 'Sarith marcó como completada la Limpieza de Cocina');
+    insertDoc.run('Recibos', 'recibos', 0, '0MB');
+    insertDoc.run('Contratos', 'contratos', 0, '0MB');
+    insertDoc.run('Servicios', 'servicios', 0, '0MB');
   });
   seed();
+}
+
+const shoppingListCount = db.prepare('SELECT COUNT(*) AS n FROM shopping_list').get().n;
+if (shoppingListCount === 0) {
+  const seedShopping = db.transaction(() => {
+    const insertShoppingItem = db.prepare(
+      'INSERT INTO shopping_list (product, assignee, reason, due, status) VALUES (?, ?, ?, ?, ?)'
+    );
+    insertShoppingItem.run('Papel Higiénico', 'Jefferson', 'Balance de deudas (debe $23.10)', 'Hoy', 'Pendiente');
+    insertShoppingItem.run('Leche Entera', 'Sarith', 'Turno rotativo semanal', 'En 3 días', 'Pendiente');
+    insertShoppingItem.run('Café en Grano', 'Kevin', 'Historial de compras', 'Hoy', 'Pendiente');
+  });
+  seedShopping();
 }
 
 export default db;

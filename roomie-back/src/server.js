@@ -24,7 +24,161 @@ app.use(cors());
 app.use(express.json());
 app.use('/uploads', express.static(uploadsDir));
 
+function triggerNotificationLogs(message) {
+  const hh = db.prepare('SELECT * FROM households LIMIT 1').get();
+  if (hh) {
+    if (hh.push_notifications === 1) {
+      console.log(`[PUSH ALERTS] Enviando alerta push: "${message}"`);
+    }
+    if (hh.whatsapp_notifications === 1) {
+      console.log(`[WHATSAPP API] Enviando mensaje por WhatsApp Business API: "${message}"`);
+      // Si la API de WhatsApp de Meta está configurada, enviamos el mensaje real
+      if (hh.wa_token && hh.wa_phone_id && hh.wa_recipient) {
+        console.log(`[WHATSAPP REAL API] Despachando mensaje real de plantilla a: ${hh.wa_recipient}`);
+        fetch(`https://graph.facebook.com/v19.0/${hh.wa_phone_id}/messages`, {
+          method: 'POST',
+          headers: {
+            'Authorization': `Bearer ${hh.wa_token}`,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({
+            messaging_product: 'whatsapp',
+            to: hh.wa_recipient,
+            type: 'template',
+            template: {
+              name: 'hello_world',
+              language: { code: 'en_US' }
+            }
+          })
+        }).catch((err) => {
+          console.error('[WHATSAPP REAL API ERROR] Falla al enviar:', err.message);
+        });
+      }
+    }
+  }
+}
+
 app.get('/api/health', (_req, res) => res.json({ ok: true, service: 'roomsync-api' }));
+
+// --- CUSTOM USER AND ROLE ENDPOINTS ---
+
+// Registro de usuario: primero es ADMIN, siguientes son MIEMBRO
+app.post('/api/users', (req, res) => {
+  const { name, email } = req.body || {};
+  if (!name || !email) return res.status(400).json({ error: 'Faltan campos' });
+
+  const count = db.prepare('SELECT COUNT(*) AS n FROM users').get().n;
+  const role = count === 0 ? 'ADMIN' : 'MIEMBRO';
+  
+  try {
+    const info = db.prepare(
+      'INSERT INTO users (name, email, role, status, balance) VALUES (?, ?, ?, ?, ?)'
+    ).run(name, email, role, 'Pagado', 0);
+    
+    const user = db.prepare('SELECT * FROM users WHERE id = ?').get(info.lastInsertRowid);
+    res.status(201).json(user);
+  } catch (err) {
+    res.status(400).json({ error: 'El correo electrónico ya existe.' });
+  }
+});
+
+// Edición de usuario: asegurar que solo exista 1 ADMIN
+app.put('/api/users/:id', (req, res) => {
+  const { name, email, role, status, balance } = req.body || {};
+  const user = db.prepare('SELECT * FROM users WHERE id = ?').get(req.params.id);
+  if (!user) return res.status(404).json({ error: 'Usuario no encontrado' });
+
+  const updatedRole = role !== undefined ? role : user.role;
+  const updatedName = name !== undefined ? name : user.name;
+  const updatedEmail = email !== undefined ? email : user.email;
+  const updatedStatus = status !== undefined ? status : user.status;
+  const updatedBalance = balance !== undefined ? balance : user.balance;
+
+  const updateFields = () => {
+    if (updatedRole === 'ADMIN' && user.role !== 'ADMIN') {
+      db.prepare("UPDATE users SET role = 'MIEMBRO' WHERE role = 'ADMIN'").run();
+    }
+    db.prepare(
+      'UPDATE users SET name = ?, email = ?, role = ?, status = ?, balance = ? WHERE id = ?'
+    ).run(updatedName, updatedEmail, updatedRole, updatedStatus, updatedBalance, req.params.id);
+  };
+
+  try {
+    db.transaction(updateFields)();
+    const updated = db.prepare('SELECT * FROM users WHERE id = ?').get(req.params.id);
+    res.json(updated);
+  } catch (err) {
+    res.status(400).json({ error: 'Error al actualizar usuario' });
+  }
+});
+
+// Crear solicitud de ascenso a Admin
+app.post('/api/role_requests', (req, res) => {
+  const { user_id, name, requested_role } = req.body || {};
+  if (!user_id || !name || !requested_role) return res.status(400).json({ error: 'Faltan campos' });
+
+  const existing = db.prepare('SELECT * FROM role_requests WHERE user_id = ? AND status = ?').get(user_id, 'Pendiente');
+  if (existing) {
+    return res.status(400).json({ error: 'Ya tienes una solicitud pendiente.' });
+  }
+
+  const info = db.prepare(
+    'INSERT INTO role_requests (user_id, name, requested_role, status) VALUES (?, ?, ?, ?)'
+  ).run(user_id, name, requested_role, 'Pendiente');
+
+  db.prepare('INSERT INTO notifications (type, message) VALUES (?, ?)').run(
+    'tarea',
+    `${name} ha solicitado ser Administrador.`
+  );
+
+  const newRequest = db.prepare('SELECT * FROM role_requests WHERE id = ?').get(info.lastInsertRowid);
+  res.status(201).json(newRequest);
+});
+
+// Consultar solicitudes pendientes
+app.get('/api/role_requests', (_req, res) => {
+  res.json(db.prepare("SELECT * FROM role_requests WHERE status = 'Pendiente' ORDER BY id DESC").all());
+});
+
+// Aprobar solicitud de rol
+app.post('/api/role_requests/approve/:id', (req, res) => {
+  const request = db.prepare('SELECT * FROM role_requests WHERE id = ?').get(req.params.id);
+  if (!request) return res.status(404).json({ error: 'Solicitud no encontrada' });
+
+  const approveTx = db.transaction(() => {
+    db.prepare("UPDATE users SET role = 'MIEMBRO' WHERE role = 'ADMIN'").run();
+    db.prepare("UPDATE users SET role = 'ADMIN' WHERE id = ?").run(request.user_id);
+    db.prepare("UPDATE role_requests SET status = 'Aprobado' WHERE id = ?").run(req.params.id);
+    db.prepare('INSERT INTO notifications (type, message) VALUES (?, ?)').run(
+      'tarea',
+      `Solicitud aprobada: ${request.name} es ahora Administrador.`
+    );
+  });
+
+  try {
+    approveTx();
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ error: 'Error al procesar aprobación' });
+  }
+});
+
+// Rechazar solicitud de rol
+app.post('/api/role_requests/reject/:id', (req, res) => {
+  const request = db.prepare('SELECT * FROM role_requests WHERE id = ?').get(req.params.id);
+  if (!request) return res.status(404).json({ error: 'Solicitud no encontrada' });
+
+  try {
+    db.prepare("UPDATE role_requests SET status = 'Rechazado' WHERE id = ?").run(req.params.id);
+    db.prepare('INSERT INTO notifications (type, message) VALUES (?, ?)').run(
+      'tarea',
+      `Solicitud de administración para ${request.name} fue rechazada.`
+    );
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ error: 'Error al procesar rechazo' });
+  }
+});
 
 // DELETE de gastos con consistencia financiera: al borrar, se le resta el
 // crédito al que pagó y se le devuelve su parte a los demás integrantes.
@@ -70,12 +224,69 @@ app.put('/api/inventory/confirm/:id', (req, res) => {
   ).run(item.id);
 
   const assignee = req.body?.assignee;
-  db.prepare('INSERT INTO notifications (type, message) VALUES (?, ?)').run(
-    'compra',
-    `Compra confirmada: ${item.name} reabastecido${assignee ? ` por ${assignee}` : ''}`
-  );
+  const msg = `Compra confirmada: ${item.name} reabastecido${assignee ? ` por ${assignee}` : ''}`;
+  db.prepare('INSERT INTO notifications (type, message) VALUES (?, ?)').run('compra', msg);
+  triggerNotificationLogs(msg);
 
   res.json(db.prepare('SELECT * FROM inventory WHERE id = ?').get(item.id));
+});
+
+// Endpoint de cobro con QR dinámico (RS-04)
+app.get('/api/payments/qr', (req, res) => {
+  const userId = Number(req.query.userId || 1);
+  const amount = Number(req.query.amount || 0);
+
+  const user = db.prepare('SELECT * FROM users WHERE id = ?').get(userId);
+  if (!user) return res.status(404).json({ error: 'Usuario no encontrado' });
+
+  const qrData = `roomsync:pay?userId=${user.id}&name=${encodeURIComponent(user.name)}&amount=${amount.toFixed(2)}`;
+  const qrImageUrl = `https://api.qrserver.com/v1/create-qr-code/?size=200x200&data=${encodeURIComponent(qrData)}`;
+
+  res.json({
+    userId: user.id,
+    name: user.name,
+    amount,
+    qrData,
+    qrImageUrl
+  });
+});
+
+// Confirmación de compra en Compras Inteligentes (RS-06)
+app.put('/api/shopping_list/confirm/:id', (req, res) => {
+  const item = db.prepare('SELECT * FROM shopping_list WHERE id = ?').get(req.params.id);
+  if (!item) return res.status(404).json({ error: 'Compra no encontrada en la lista' });
+
+  db.prepare(`UPDATE shopping_list SET status = 'done' WHERE id = ?`).run(item.id);
+
+  const invItem = db.prepare('SELECT * FROM inventory WHERE name = ?').get(item.product);
+  if (invItem) {
+    db.prepare(
+      `UPDATE inventory SET stock_pct = 100, status = 'EN STOCK', next_purchase = 'En 30 días' WHERE id = ?`
+    ).run(invItem.id);
+  }
+
+  const assignee = item.assignee || 'Alguien';
+  const msg = `Compra confirmada: ${item.product} reabastecido por ${assignee}`;
+  db.prepare('INSERT INTO notifications (type, message) VALUES (?, ?)').run('compra', msg);
+  triggerNotificationLogs(msg);
+
+  res.json({
+    shoppingItem: db.prepare('SELECT * FROM shopping_list WHERE id = ?').get(item.id),
+    inventoryItem: invItem ? db.prepare('SELECT * FROM inventory WHERE id = ?').get(invItem.id) : null
+  });
+});
+
+// Override POST de notificaciones para disparar logs
+app.post('/api/notifications', (req, res) => {
+  const { type, message } = req.body;
+  if (!type || !message) return res.status(400).json({ error: 'Faltan campos' });
+
+  const stmt = db.prepare('INSERT INTO notifications (type, message) VALUES (?, ?)');
+  const info = stmt.run(type, message);
+  
+  triggerNotificationLogs(message);
+
+  res.status(201).json(db.prepare('SELECT * FROM notifications WHERE id = ?').get(info.lastInsertRowid));
 });
 
 // Subida de documentos (multipart/form-data): guarda el archivo en /uploads,
@@ -86,10 +297,13 @@ app.post('/api/documents/upload', upload.single('file'), (req, res) => {
   const category = String(req.body.category || 'recibos').toLowerCase();
   const { originalname, filename, size } = req.file;
 
+  let fileRow;
   const registerFile = db.transaction(() => {
-    db.prepare(
+    const info = db.prepare(
       'INSERT INTO document_files (name, stored_name, category, size_bytes) VALUES (?, ?, ?, ?)'
     ).run(originalname, filename, category, size);
+
+    fileRow = db.prepare('SELECT * FROM document_files WHERE id = ?').get(info.lastInsertRowid);
 
     const sizeMB = size / 1048576;
     const folder = db.prepare('SELECT * FROM documents WHERE category = ?').get(category);
@@ -110,7 +324,7 @@ app.post('/api/documents/upload', upload.single('file'), (req, res) => {
   registerFile();
 
   res.status(201).json({
-    file: { name: originalname, url: `/uploads/${filename}`, category, size },
+    file: fileRow,
     folders: db.prepare('SELECT * FROM documents ORDER BY id').all(),
   });
 });
@@ -177,11 +391,13 @@ function crud(route, table, columns) {
 }
 
 crud('/api/users', 'users', ['name', 'email', 'role', 'status', 'balance']);
-crud('/api/households', 'households', ['name', 'invite_code', 'budget_limit', 'currency']);
+crud('/api/households', 'households', ['name', 'invite_code', 'budget_limit', 'currency', 'push_notifications', 'whatsapp_notifications']);
 crud('/api/expenses', 'expenses', ['detail', 'category', 'paid_by', 'amount', 'status', 'date']);
 crud('/api/inventory', 'inventory', ['name', 'quantity', 'consumption', 'next_purchase', 'stock_pct', 'status']);
 crud('/api/documents', 'documents', ['name', 'category', 'files', 'size']);
 crud('/api/notifications', 'notifications', ['type', 'message']);
+crud('/api/document_files', 'document_files', ['name', 'stored_name', 'category', 'size_bytes', 'uploaded_at']);
+crud('/api/shopping_list', 'shopping_list', ['product', 'assignee', 'reason', 'due', 'status']);
 
 // Aggregated summary for the dashboard cards
 app.get('/api/summary', (_req, res) => {

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { FileDown, FileSpreadsheet, Users, TrendingDown } from 'lucide-react'
+import { FileDown, Users, TrendingDown } from 'lucide-react'
 import Layout from '../components/Layout'
 import { Donut, LineChart, Progress } from '../components/charts'
 import { api, type Expense, type Member } from '../lib/api'
@@ -17,6 +17,18 @@ export default function Reportes() {
   const [expenses, setExpenses] = useState<Expense[]>([])
   const [users, setUsers] = useState<Member[]>([])
   const [loading, setLoading] = useState(true)
+  const [range, setRange] = useState<'6m' | '1y'>('6m')
+
+  const chartData = {
+    '6m': {
+      labels: ['Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul'],
+      values: [1050, 900, 1180, 960, 1245, 1100]
+    },
+    '1y': {
+      labels: ['Ago', 'Sep', 'Oct', 'Nov', 'Dic', 'Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul'],
+      values: [750, 800, 850, 920, 1100, 820, 1050, 900, 1180, 960, 1245, 1100]
+    }
+  }[range]
 
   useEffect(() => {
     Promise.allSettled([
@@ -43,34 +55,7 @@ export default function Reportes() {
     .sort((a, b) => b.pct - a.pct)
   const top = participation[0]
 
-  const exportCsv = () => {
-    const escape = (v: string | number) => `"${String(v).replace(/"/g, '""')}"`
-    const lines: string[] = []
-    lines.push('REPORTE ROOMSYNC - Residencia Santa Clara')
-    lines.push('')
-    lines.push(['Detalle', 'Categoría', 'Pagado por', 'Monto', 'Estado', 'Fecha'].map(escape).join(','))
-    for (const e of expenses) {
-      lines.push(
-        [e.detail, e.category, payerName(e), e.amount.toFixed(2), e.status, e.date].map(escape).join(',')
-      )
-    }
-    lines.push('')
-    lines.push(['Integrante', 'Gasto aportado', 'Participación %', 'Saldo'].map(escape).join(','))
-    for (const p of participation) {
-      const u = users.find((x) => x.name === p.name)
-      lines.push([p.name, p.amount.toFixed(2), `${p.pct}%`, (u?.balance ?? 0).toFixed(2)].map(escape).join(','))
-    }
-    // BOM para que Excel abra el UTF-8 correctamente
-    const blob = new Blob(['﻿' + lines.join('\n')], { type: 'text/csv;charset=utf-8;' })
-    const url = URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = url
-    a.download = 'reporte_roomsync.csv'
-    document.body.appendChild(a)
-    a.click()
-    a.remove()
-    URL.revokeObjectURL(url)
-  }
+
 
   // El diálogo de impresión del navegador permite "Guardar como PDF";
   // los estilos @media print de index.css ocultan sidebar y topbar.
@@ -89,16 +74,9 @@ export default function Reportes() {
         </div>
         <div className="flex gap-2 print:hidden">
           <button
-            onClick={exportCsv}
-            disabled={loading}
-            className="flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-600 transition hover:bg-slate-50 disabled:opacity-60"
-          >
-            <FileSpreadsheet size={13} /> Exportar CSV
-          </button>
-          <button
             onClick={exportPdf}
             disabled={loading}
-            className="flex items-center gap-1.5 rounded-xl bg-brand-600 px-4 py-2 text-xs font-semibold text-white shadow-lg shadow-blue-600/25 transition hover:bg-brand-700 disabled:opacity-60"
+            className="flex items-center gap-1.5 rounded-xl bg-brand-600 px-4 py-2 text-xs font-semibold text-white shadow-lg shadow-blue-600/25 transition hover:bg-brand-700 disabled:opacity-60 cursor-pointer"
           >
             <FileDown size={13} /> Exportar PDF
           </button>
@@ -175,15 +153,29 @@ export default function Reportes() {
             <h2 className="text-sm font-bold text-slate-900">Tendencias de Gastos</h2>
             <p className="text-[11px] text-slate-400">Comparativa mensual del año académico actual</p>
           </div>
-          <div className="flex rounded-full border border-slate-200 p-0.5 text-[11px] font-semibold">
-            <span className="rounded-full bg-slate-900 px-3 py-1 text-white">6 meses</span>
-            <span className="px-3 py-1 text-slate-400">1 año</span>
+          <div className="flex rounded-full border border-slate-200 p-0.5 text-[11px] font-semibold bg-slate-50">
+            <button
+              onClick={() => setRange('6m')}
+              className={`rounded-full px-3 py-1 transition cursor-pointer ${
+                range === '6m' ? 'bg-slate-900 text-white shadow-sm' : 'text-slate-400 hover:text-slate-600'
+              }`}
+            >
+              6 meses
+            </button>
+            <button
+              onClick={() => setRange('1y')}
+              className={`rounded-full px-3 py-1 transition cursor-pointer ${
+                range === '1y' ? 'bg-slate-900 text-white shadow-sm' : 'text-slate-400 hover:text-slate-600'
+              }`}
+            >
+              1 año
+            </button>
           </div>
         </div>
         <div className="mt-4">
           <LineChart
-            labels={['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul']}
-            values={[820, 1050, 900, 1180, 960, 1245, 1100]}
+            labels={chartData.labels}
+            values={chartData.values}
             height={220}
           />
         </div>

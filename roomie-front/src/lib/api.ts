@@ -60,6 +60,11 @@ export interface Household {
   invite_code: string
   budget_limit: number
   currency: string
+  push_notifications?: number
+  whatsapp_notifications?: number
+  wa_token?: string
+  wa_phone_id?: string
+  wa_recipient?: string
 }
 
 export interface DocumentFolder {
@@ -75,4 +80,16 @@ export interface Summary {
   pendingDebts: number
   lowStock: number
   notifications: number
+}
+
+export function getCurrentUser(): Member {
+  const stored = localStorage.getItem('currentUser')
+  if (stored) {
+    try {
+      return JSON.parse(stored)
+    } catch {
+      // ignore
+    }
+  }
+  return { id: 1, name: 'Esteban Larrea', email: 'esteban@roomsync.com', role: 'ADMIN', status: 'Pagado', balance: 0 }
 }

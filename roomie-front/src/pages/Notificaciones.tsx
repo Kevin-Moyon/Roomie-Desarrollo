@@ -20,14 +20,12 @@ function Toggle({ on, onChange }: { on: boolean; onChange: () => void }) {
     <button
       onClick={onChange}
       aria-pressed={on}
-      className={`relative h-5.5 w-10 shrink-0 rounded-full transition-colors ${
-        on ? 'bg-emerald-500' : 'bg-slate-200'
-      }`}
+      className={`relative h-5.5 w-10 shrink-0 rounded-full transition-colors ${on ? 'bg-emerald-500' : 'bg-slate-200'
+        }`}
     >
       <span
-        className={`absolute top-0.5 h-4.5 w-4.5 rounded-full bg-white shadow transition-all ${
-          on ? 'left-5' : 'left-0.5'
-        }`}
+        className={`absolute top-0.5 h-4.5 w-4.5 rounded-full bg-white shadow transition-all ${on ? 'left-5' : 'left-0.5'
+          }`}
       />
     </button>
   )
@@ -73,6 +71,9 @@ const auditLog = [
 
 const currencyOptions = ['USD - Dólar Estadounidense', 'EUR - Euro']
 
+// Número de teléfono de soporte de WhatsApp configurable (Edítalo aquí)
+const SUPPORT_PHONE_NUMBER = '593987470679'
+
 export default function Notificaciones() {
   const [push, setPush] = useState(true)
   const [whatsapp, setWhatsapp] = useState(true)
@@ -83,25 +84,56 @@ export default function Notificaciones() {
   const [saving, setSaving] = useState(false)
   const [saved, setSaved] = useState(false)
 
+  const loadHousehold = async () => {
+    try {
+      const rows = await api.get<Household[]>('/households')
+      const h = rows[0]
+      if (!h) return
+      setHousehold(h)
+      setName(h.name)
+      setBudget(`$ ${h.budget_limit}`)
+      setCurrency(currencyOptions.find((c) => c.startsWith(h.currency)) ?? currencyOptions[0])
+
+      // RS-09: Cargar la configuración real de notificaciones
+      setPush(h.push_notifications === 1)
+      setWhatsapp(h.whatsapp_notifications === 1)
+    } catch { }
+  }
+
   useEffect(() => {
-    api
-      .get<Household[]>('/households')
-      .then((rows) => {
-        const h = rows[0]
-        if (!h) return
-        setHousehold(h)
-        setName(h.name)
-        setBudget(`$ ${h.budget_limit}`)
-        setCurrency(currencyOptions.find((c) => c.startsWith(h.currency)) ?? currencyOptions[0])
-      })
-      .catch(() => {})
+    loadHousehold()
   }, [])
 
+  const togglePush = async () => {
+    const newValue = !push
+    setPush(newValue)
+    if (household) {
+      try {
+        await api.put(`/households/${household.id}`, {
+          push_notifications: newValue ? 1 : 0
+        })
+      } catch { }
+    }
+  }
+
+  const toggleWhatsapp = async () => {
+    const newValue = !whatsapp
+    setWhatsapp(newValue)
+    if (household) {
+      try {
+        await api.put(`/households/${household.id}`, {
+          whatsapp_notifications: newValue ? 1 : 0
+        })
+      } catch { }
+    }
+  }
+
   const saveHousehold = async () => {
+    if (!household) return
     setSaving(true)
     setSaved(false)
     try {
-      const updated = await api.put<Household>(`/households/${household?.id ?? 1}`, {
+      const updated = await api.put<Household>(`/households/${household.id}`, {
         name: name.trim() || 'Residencia Santa Clara',
         budget_limit: Number(budget.replace(/[^0-9.]/g, '')) || 0,
         currency: currency.split(' ')[0],
@@ -110,7 +142,7 @@ export default function Notificaciones() {
       setSaved(true)
       setTimeout(() => setSaved(false), 3000)
     } catch {
-      // API inactiva: no mostramos confirmación
+      // API inactiva
     } finally {
       setSaving(false)
     }
@@ -231,7 +263,7 @@ export default function Notificaciones() {
                     </p>
                   </div>
                 </div>
-                <Toggle on={push} onChange={() => setPush(!push)} />
+                <Toggle on={push} onChange={togglePush} />
               </div>
               <div className="flex items-start justify-between gap-3">
                 <div className="flex items-start gap-3">
@@ -250,7 +282,7 @@ export default function Notificaciones() {
                     )}
                   </div>
                 </div>
-                <Toggle on={whatsapp} onChange={() => setWhatsapp(!whatsapp)} />
+                <Toggle on={whatsapp} onChange={toggleWhatsapp} />
               </div>
             </div>
             <div className="mt-6 rounded-xl bg-brand-50/70 p-4">
@@ -266,7 +298,14 @@ export default function Notificaciones() {
 
           <div className="rounded-2xl bg-white p-6 text-center shadow-sm shadow-slate-200/60">
             <p className="text-xs text-slate-400">¿Necesitas ayuda con la configuración?</p>
-            <button className="mt-3 inline-flex items-center gap-2 rounded-xl border border-brand-200 px-5 py-2.5 text-xs font-bold text-brand-600 transition hover:bg-brand-50">
+            {/* RS-14: Redireccionar el evento de clic para abrir soporte técnico en WhatsApp */}
+            <button
+              onClick={() => {
+                const msg = encodeURIComponent("Hola, necesito ayuda técnica con la configuración del hogar en RoomSync.");
+                window.open(`https://api.whatsapp.com/send?phone=${SUPPORT_PHONE_NUMBER}&text=${msg}`, '_blank');
+              }}
+              className="mt-3 inline-flex items-center gap-2 rounded-xl border border-brand-200 px-5 py-2.5 text-xs font-bold text-brand-600 transition hover:bg-brand-50 cursor-pointer"
+            >
               <Headphones size={14} /> Contactar Soporte
             </button>
           </div>

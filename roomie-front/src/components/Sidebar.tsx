@@ -1,4 +1,4 @@
-import { NavLink, useNavigate } from 'react-router-dom'
+import { NavLink, useNavigate, Link } from 'react-router-dom'
 import {
   LayoutDashboard,
   CreditCard,
@@ -13,6 +13,7 @@ import {
   X,
 } from 'lucide-react'
 import Avatar from './Avatar'
+import { getCurrentUser } from '../lib/api'
 
 const nav = [
   { to: '/panel', label: 'Panel Principal', icon: LayoutDashboard },
@@ -87,13 +88,13 @@ export default function Sidebar({ open, onClose }: { open: boolean; onClose: () 
           >
             <Plus size={16} /> Nuevo Gasto
           </button>
-          <div className="flex items-center gap-2.5 px-1">
-            <Avatar name="Esteban Larrea" size={32} />
+          <Link to="/perfil" onClick={onClose} className="flex items-center gap-2.5 px-1 hover:opacity-85 transition">
+            <Avatar name={getCurrentUser().name} size={32} />
             <div className="leading-tight">
-              <p className="text-xs font-semibold text-slate-700">Usuario RoomSync</p>
-              <p className="text-[10px] uppercase tracking-wide text-slate-400">Plan Premium</p>
+              <p className="text-xs font-semibold text-slate-700">{getCurrentUser().name}</p>
+              <p className="text-[10px] uppercase tracking-wide text-slate-400">{getCurrentUser().role}</p>
             </div>
-          </div>
+          </Link>
         </div>
       </aside>
     </>

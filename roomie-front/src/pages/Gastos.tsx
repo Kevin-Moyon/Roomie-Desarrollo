@@ -1,10 +1,9 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useState, useRef } from 'react'
 import { useLocation } from 'react-router-dom'
 import {
   TrendingUp,
   QrCode,
   ScanLine,
-  MoreVertical,
   Filter,
   Download,
   CheckCircle2,
@@ -12,11 +11,14 @@ import {
   Pencil,
   Trash2,
   X,
+  Camera,
+  Upload as UploadIcon
 } from 'lucide-react'
+import jsQR from 'jsqr'
 import Layout from '../components/Layout'
 import Avatar from '../components/Avatar'
 import { BarChart, Donut } from '../components/charts'
-import { api, type Expense, type Member } from '../lib/api'
+import { api, type Expense, type Member, getCurrentUser } from '../lib/api'
 
 const categoryChip: Record<string, string> = {
   Alimentación: 'bg-sky-50 text-sky-600',
@@ -36,6 +38,164 @@ export default function Gastos() {
   const [members, setMembers] = useState<Member[]>([])
   const [loading, setLoading] = useState(true)
 
+  // QR and Scan states (RS-04, RS-05)
+  const [qrModalOpen, setQrModalOpen] = useState(false)
+  const [qrDetails, setQrDetails] = useState<{ name: string; qrImageUrl: string } | null>(null)
+
+  const [scanModalOpen, setScanModalOpen] = useState(false)
+  const [scanResult, setScanResult] = useState<{ userId: number; name: string; amount: number } | null>(null)
+  const [scanError, setScanError] = useState('')
+  const [cameraActive, setCameraActive] = useState(false)
+  const [settlingQr, setSettlingQr] = useState(false)
+
+  const videoRef = useRef<HTMLVideoElement | null>(null)
+  const canvasRef = useRef<HTMLCanvasElement | null>(null)
+  const streamRef = useRef<MediaStream | null>(null)
+  const animationFrameRef = useRef<number | null>(null)
+
+  const openQrModal = async () => {
+    const user = getCurrentUser()
+    try {
+      const res = await api.get<{ name: string; qrImageUrl: string }>(`/payments/qr?userId=${user.id}`)
+      setQrDetails(res)
+      setQrModalOpen(true)
+    } catch {
+      setQrDetails({
+        name: user.name,
+        qrImageUrl: `https://api.qrserver.com/v1/create-qr-code/?size=200x200&data=roomsync:pay?userId=${user.id}%26name=${encodeURIComponent(user.name)}%26amount=0.00`
+      })
+      setQrModalOpen(true)
+    }
+  }
+
+  const handleScannedData = (data: string) => {
+    if (data.startsWith('roomsync:pay?')) {
+      try {
+        const urlParams = new URLSearchParams(data.split('?')[1])
+        const userId = Number(urlParams.get('userId'))
+        const name = decodeURIComponent(urlParams.get('name') || '')
+        const amount = Number(urlParams.get('amount') || 0)
+        if (userId && name) {
+          setScanResult({ userId, name, amount })
+          setScanError('')
+        } else {
+          setScanError('El código QR no contiene datos válidos de RoomSync.')
+        }
+      } catch (err) {
+        setScanError('Error al decodificar los datos del código QR.')
+      }
+    } else {
+      setScanError('Código QR no reconocido como formato de pago de RoomSync.')
+    }
+  }
+
+  const startCamera = async () => {
+    setScanError('')
+    setCameraActive(true)
+    setScanResult(null)
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } })
+      streamRef.current = stream
+      if (videoRef.current) {
+        videoRef.current.srcObject = stream
+        videoRef.current.setAttribute('playsinline', 'true')
+        videoRef.current.play()
+        animationFrameRef.current = requestAnimationFrame(tick)
+      }
+    } catch (err) {
+      setScanError('No se pudo acceder a la cámara. Concede los permisos necesarios.')
+      setCameraActive(false)
+    }
+  }
+
+  const stopCamera = () => {
+    setCameraActive(false)
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach(track => track.stop())
+      streamRef.current = null
+    }
+    if (animationFrameRef.current) {
+      cancelAnimationFrame(animationFrameRef.current)
+      animationFrameRef.current = null
+    }
+  }
+
+  const tick = () => {
+    if (videoRef.current && videoRef.current.readyState === videoRef.current.HAVE_ENOUGH_DATA) {
+      const canvas = canvasRef.current || document.createElement('canvas')
+      const video = videoRef.current
+      canvas.width = video.videoWidth
+      canvas.height = video.videoHeight
+      const ctx = canvas.getContext('2d')
+      if (ctx) {
+        ctx.drawImage(video, 0, 0, canvas.width, canvas.height)
+        const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height)
+        const code = jsQR(imageData.data, imageData.width, imageData.height, {
+          inversionAttempts: 'dontInvert',
+        })
+        if (code) {
+          stopCamera()
+          handleScannedData(code.data)
+          return
+        }
+      }
+    }
+    if (cameraActive) {
+      animationFrameRef.current = requestAnimationFrame(tick)
+    }
+  }
+
+  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0]
+    if (!file) return
+    setScanError('')
+    setScanResult(null)
+    stopCamera()
+    const reader = new FileReader()
+    reader.onload = (event) => {
+      const img = new Image()
+      img.onload = () => {
+        const canvas = document.createElement('canvas')
+        canvas.width = img.width
+        canvas.height = img.height
+        const ctx = canvas.getContext('2d')
+        if (ctx) {
+          ctx.drawImage(img, 0, 0)
+          const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height)
+          const code = jsQR(imageData.data, imageData.width, imageData.height)
+          if (code) {
+            handleScannedData(code.data)
+          } else {
+            setScanError('No se pudo detectar ningún código QR en la imagen.')
+          }
+        } else {
+          setScanError('Error al procesar la imagen.')
+        }
+      }
+      img.onerror = () => {
+        setScanError('No se pudo cargar la imagen.')
+      }
+      img.src = event.target?.result as string
+    }
+    reader.readAsDataURL(file)
+  }
+
+  const confirmQrPayment = async () => {
+    if (!scanResult) return
+    setSettlingQr(true)
+    try {
+      const res = await api.post<{ users: Member[] }>('/payments/settle', { userId: scanResult.userId })
+      setMembers([...res.users].sort(byId))
+      setScanModalOpen(false)
+      setScanResult(null)
+      loadExpenses()
+    } catch {
+      setScanError('No se pudo liquidar el saldo del usuario.')
+    } finally {
+      setSettlingQr(false)
+    }
+  }
+
   // Modal crear/editar
   const [modalOpen, setModalOpen] = useState(
     new URLSearchParams(location.search).has('nuevo')
@@ -45,9 +205,39 @@ export default function Gastos() {
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
 
-  // Menú de 3 puntos y acciones por fila
-  const [openMenuId, setOpenMenuId] = useState<number | null>(null)
+  // Acciones por fila
   const [deletingId, setDeletingId] = useState<number | null>(null)
+
+  // Filtros de transacciones y descargas
+  const [categoryFilter, setCategoryFilter] = useState('Todos')
+  const [statusFilter, setStatusFilter] = useState('Todos')
+  const [showFilterPanel, setShowFilterPanel] = useState(false)
+  const currentUser = getCurrentUser()
+  const isMember = currentUser.role === 'MIEMBRO'
+
+  const filteredExpenses = expenses
+    .filter((e) => categoryFilter === 'Todos' || e.category === categoryFilter)
+    .filter((e) => statusFilter === 'Todos' || e.status === statusFilter)
+
+  const downloadTransactions = () => {
+    const escape = (v: string | number) => `"${String(v).replace(/"/g, '""')}"`
+    const lines = []
+    lines.push('REPORTE DE TRANSACCIONES - RoomSync')
+    lines.push('')
+    lines.push(['Detalle', 'Categoría', 'Pagado por', 'Monto', 'Estado', 'Fecha'].map(escape).join(','))
+    for (const e of filteredExpenses) {
+      lines.push([e.detail, e.category, e.paid_by, e.amount.toFixed(2), e.status, e.date].map(escape).join(','))
+    }
+    const blob = new Blob(['\ufeff' + lines.join('\n')], { type: 'text/csv;charset=utf-8;' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = 'transacciones_roomsync.csv'
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    URL.revokeObjectURL(url)
+  }
 
   // Saldos entre roomies
   const [settling, setSettling] = useState<number | 'all' | null>(null)
@@ -94,7 +284,6 @@ export default function Gastos() {
       status: e.status,
     })
     setError('')
-    setOpenMenuId(null)
     setModalOpen(true)
   }
 
@@ -135,7 +324,6 @@ export default function Gastos() {
       // La transacción desaparece de inmediato y los balances vuelven recalculados
       setExpenses((prev) => prev.filter((x) => x.id !== id))
       setMembers([...res.users].sort(byId))
-      setOpenMenuId(null)
     } catch {
       setError('No se pudo eliminar el gasto.')
     } finally {
@@ -320,14 +508,20 @@ export default function Gastos() {
           <p className="text-[11px] text-slate-400">
             Escanea para transferir a tus roomies instantáneamente.
           </p>
-          <div className="mt-4 flex h-28 w-28 items-center justify-center rounded-2xl border-2 border-dashed border-slate-200 bg-slate-50">
-            <QrCode size={56} className="text-slate-300" />
+          <div className="mt-4 flex h-28 w-28 items-center justify-center rounded-2xl border-2 border-dashed border-slate-200 bg-slate-50 overflow-hidden">
+            <QrCode size={56} className="text-slate-300 animate-pulse" />
           </div>
           <div className="mt-5 flex w-full gap-2">
-            <button className="flex-1 rounded-xl border border-slate-200 py-2 text-xs font-semibold text-slate-600 transition hover:bg-slate-50">
+            <button 
+              onClick={openQrModal}
+              className="flex-1 rounded-xl border border-slate-200 py-2 text-xs font-semibold text-slate-600 transition hover:bg-slate-50"
+            >
               Mi QR
             </button>
-            <button className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-brand-600 py-2 text-xs font-semibold text-white transition hover:bg-brand-700">
+            <button 
+              onClick={() => { setScanModalOpen(true); setScanResult(null); setScanError(''); }}
+              className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-brand-600 py-2 text-xs font-semibold text-white transition hover:bg-brand-700"
+            >
               <ScanLine size={13} /> Escanear
             </button>
           </div>
@@ -339,14 +533,60 @@ export default function Gastos() {
         <div className="flex items-center justify-between">
           <h2 className="text-sm font-bold text-slate-900">Transacciones Recientes</h2>
           <div className="flex gap-2 text-slate-400">
-            <button className="rounded-lg border border-slate-200 p-1.5 hover:bg-slate-50" aria-label="Filtrar">
+            <button 
+              onClick={() => setShowFilterPanel(!showFilterPanel)}
+              className={`rounded-lg border p-1.5 cursor-pointer transition ${
+                showFilterPanel ? 'border-brand-500 bg-brand-50 text-brand-600 font-bold' : 'border-slate-200 hover:bg-slate-50'
+              }`}
+              title="Filtrar transacciones"
+            >
               <Filter size={13} />
             </button>
-            <button className="rounded-lg border border-slate-200 p-1.5 hover:bg-slate-50" aria-label="Descargar">
+            <button 
+              onClick={downloadTransactions}
+              className="rounded-lg border border-slate-200 p-1.5 hover:bg-slate-50 cursor-pointer"
+              title="Descargar CSV de transacciones"
+            >
               <Download size={13} />
             </button>
           </div>
         </div>
+
+        {showFilterPanel && (
+          <div className="mt-3 flex flex-wrap gap-3 border-t border-slate-100 pt-3">
+            <div className="flex-1 min-w-[120px]">
+              <label className="block text-[9px] font-bold text-slate-400 uppercase tracking-widest">
+                Filtrar por Categoría
+              </label>
+              <select
+                value={categoryFilter}
+                onChange={(e) => setCategoryFilter(e.target.value)}
+                className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] font-semibold text-slate-600 outline-none"
+              >
+                <option value="Todos">Todos</option>
+                <option value="Alimentación">Alimentación</option>
+                <option value="Arriendo">Arriendo</option>
+                <option value="Servicios">Servicios</option>
+                <option value="Internet">Internet</option>
+                <option value="Limpieza">Limpieza</option>
+              </select>
+            </div>
+            <div className="flex-1 min-w-[120px]">
+              <label className="block text-[9px] font-bold text-slate-400 uppercase tracking-widest">
+                Filtrar por Estado
+              </label>
+              <select
+                value={statusFilter}
+                onChange={(e) => setStatusFilter(e.target.value)}
+                className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] font-semibold text-slate-600 outline-none"
+              >
+                <option value="Todos">Todos</option>
+                <option value="Pagado">Pagado</option>
+                <option value="Pendiente">Pendiente</option>
+              </select>
+            </div>
+          </div>
+        )}
         {error && !modalOpen && (
           <p className="mt-2 text-xs font-semibold text-rose-500">{error}</p>
         )}
@@ -384,7 +624,7 @@ export default function Gastos() {
                 </tr>
               )}
               {!loading &&
-                expenses.map((e) => (
+                filteredExpenses.map((e) => (
                   <tr key={e.id} className="border-b border-slate-50 last:border-0">
                     <td className="py-3.5">
                       <p className="font-semibold text-slate-700">{e.detail}</p>
@@ -417,38 +657,23 @@ export default function Gastos() {
                       )}
                     </td>
                     <td className="py-3.5 text-right">
-                      <div className="relative inline-block">
+                      <div className="flex justify-end gap-2.5">
                         <button
-                          onClick={() => setOpenMenuId(openMenuId === e.id ? null : e.id)}
-                          className="text-slate-300 hover:text-slate-500"
-                          aria-label="Opciones"
+                          onClick={() => !isMember && openEdit(e)}
+                          disabled={isMember}
+                          className="flex h-7 w-7 items-center justify-center rounded-lg border border-slate-100 bg-white text-slate-400 transition hover:border-slate-200 hover:text-brand-600 cursor-pointer disabled:opacity-40 disabled:hover:text-slate-400 disabled:hover:border-slate-100 disabled:cursor-not-allowed"
+                          title={isMember ? "Acción exclusiva de Administrador" : "Editar"}
                         >
-                          <MoreVertical size={15} />
+                          <Pencil size={13} />
                         </button>
-                        {openMenuId === e.id && (
-                          <>
-                            <div
-                              className="fixed inset-0 z-10"
-                              onClick={() => setOpenMenuId(null)}
-                            />
-                            <div className="absolute right-0 z-20 mt-1 w-36 rounded-xl border border-slate-100 bg-white py-1 text-left shadow-lg shadow-slate-300/40">
-                              <button
-                                onClick={() => openEdit(e)}
-                                className="flex w-full items-center gap-2 px-3.5 py-2 text-xs font-medium text-slate-600 transition hover:bg-slate-50"
-                              >
-                                <Pencil size={13} /> Editar
-                              </button>
-                              <button
-                                onClick={() => removeExpense(e.id)}
-                                disabled={deletingId === e.id}
-                                className="flex w-full items-center gap-2 px-3.5 py-2 text-xs font-medium text-rose-500 transition hover:bg-rose-50 disabled:opacity-60"
-                              >
-                                <Trash2 size={13} />
-                                {deletingId === e.id ? 'Eliminando…' : 'Eliminar'}
-                              </button>
-                            </div>
-                          </>
-                        )}
+                        <button
+                          onClick={() => !isMember && removeExpense(e.id)}
+                          disabled={isMember || deletingId === e.id}
+                          className="flex h-7 w-7 items-center justify-center rounded-lg border border-slate-100 bg-white text-rose-400 transition hover:border-rose-200 hover:bg-rose-50/30 disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:border-slate-100 disabled:cursor-not-allowed"
+                          title={isMember ? "Acción exclusiva de Administrador" : "Eliminar"}
+                        >
+                          <Trash2 size={13} />
+                        </button>
                       </div>
                     </td>
                   </tr>
@@ -579,6 +804,149 @@ export default function Gastos() {
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {/* Modal Mi QR (RS-04) */}
+      {qrModalOpen && qrDetails && (
+        <div 
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 px-4"
+          onClick={() => setQrModalOpen(false)}
+        >
+          <div 
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm rounded-3xl bg-white p-6 text-center shadow-xl shadow-blue-900/10"
+          >
+            <div className="flex items-center justify-between">
+              <h2 className="text-lg font-bold text-slate-900">Mi Código QR</h2>
+              <button 
+                onClick={() => setQrModalOpen(false)}
+                className="text-slate-400 hover:text-slate-600"
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <p className="mt-1 text-xs text-slate-400">
+              Presenta este código a otro roomie para recibir pagos.
+            </p>
+            <div className="mt-6 mx-auto flex h-48 w-48 items-center justify-center rounded-2xl bg-slate-50 border border-slate-100 shadow-sm p-4">
+              <img src={qrDetails.qrImageUrl} alt="QR Code de Cobro" className="h-full w-full object-contain" />
+            </div>
+            <p className="mt-4 text-sm font-semibold text-slate-700">{qrDetails.name}</p>
+            <p className="text-xs text-slate-400">RoomSync ID de Cobro Activo</p>
+            <button 
+              onClick={() => setQrModalOpen(false)}
+              className="mt-6 w-full rounded-xl bg-slate-950 py-2.5 text-xs font-semibold text-white shadow transition hover:bg-slate-800"
+            >
+              Cerrar
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Escanear QR (RS-05) */}
+      {scanModalOpen && (
+        <div 
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 px-4"
+          onClick={() => { stopCamera(); setScanModalOpen(false); }}
+        >
+          <div 
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-3xl bg-white p-6 shadow-xl shadow-blue-900/10"
+          >
+            <div className="flex items-center justify-between">
+              <h2 className="text-lg font-bold text-slate-900">Escanear Pago QR</h2>
+              <button 
+                onClick={() => { stopCamera(); setScanModalOpen(false); }}
+                className="text-slate-400 hover:text-slate-600"
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <p className="mt-1 text-xs text-slate-400">
+              Usa la cámara web o sube un archivo de imagen con el código QR.
+            </p>
+
+            {/* Selector de Entrada */}
+            <div className="mt-4 flex gap-2">
+              <button 
+                onClick={startCamera}
+                className={`flex flex-1 items-center justify-center gap-1.5 rounded-xl py-2 text-xs font-semibold border transition ${
+                  cameraActive 
+                    ? 'bg-brand-50 border-brand-200 text-brand-600' 
+                    : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
+                }`}
+              >
+                <Camera size={14} /> Usar Cámara
+              </button>
+              <label 
+                className="flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white py-2 text-xs font-semibold text-slate-600 transition hover:bg-slate-50 cursor-pointer"
+              >
+                <UploadIcon size={14} /> Subir Imagen
+                <input 
+                  type="file" 
+                  accept="image/*" 
+                  className="hidden" 
+                  onChange={handleFileUpload} 
+                />
+              </label>
+            </div>
+
+            {/* Zona de Cámara */}
+            {cameraActive && (
+              <div className="mt-4 relative aspect-video w-full overflow-hidden rounded-2xl bg-black">
+                <video ref={videoRef} className="h-full w-full object-cover" />
+                <canvas ref={canvasRef} className="hidden" />
+                <div className="absolute inset-0 border-[3px] border-dashed border-brand-500 m-8 rounded-xl pointer-events-none animate-pulse" />
+              </div>
+            )}
+
+            {/* Mensajes de Error */}
+            {scanError && (
+              <div className="mt-4 rounded-xl bg-rose-50 p-3 text-xs font-semibold text-rose-500">
+                {scanError}
+              </div>
+            )}
+
+            {/* Resultado del Escaneo */}
+            {scanResult && (
+              <div className="mt-4 rounded-2xl bg-emerald-50/60 p-4 border border-emerald-100">
+                <p className="text-xs font-bold text-slate-400 uppercase tracking-widest">Información de pago detectada</p>
+                <div className="mt-2.5 flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <Avatar name={scanResult.name} size={28} />
+                    <div className="leading-tight">
+                      <p className="text-xs font-bold text-slate-700">{scanResult.name}</p>
+                      <p className="text-[10px] text-slate-400">ID de Roomie: {scanResult.userId}</p>
+                    </div>
+                  </div>
+                  <div className="text-right">
+                    <p className="text-xs text-slate-400">Monto Sugerido</p>
+                    <p className="text-sm font-extrabold text-emerald-600">
+                      {scanResult.amount > 0 ? `$${scanResult.amount.toFixed(2)}` : 'Saldar deudas'}
+                    </p>
+                  </div>
+                </div>
+                
+                <button 
+                  onClick={confirmQrPayment}
+                  disabled={settlingQr}
+                  className="mt-4 w-full flex items-center justify-center gap-1.5 rounded-xl bg-emerald-600 py-2.5 text-xs font-semibold text-white shadow-md shadow-emerald-600/25 transition hover:bg-emerald-700 disabled:opacity-65"
+                >
+                  {settlingQr ? 'Procesando pago...' : 'Confirmar Liquidación y Pagar'}
+                </button>
+              </div>
+            )}
+
+            <div className="mt-6 flex gap-3">
+              <button 
+                onClick={() => { stopCamera(); setScanModalOpen(false); }}
+                className="flex-1 rounded-xl border border-slate-200 py-2.5 text-xs font-semibold text-slate-600 transition hover:bg-slate-50"
+              >
+                Cancelar
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </Layout>
